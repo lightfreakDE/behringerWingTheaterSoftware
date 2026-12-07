@@ -60,7 +60,7 @@ public sealed class WingSimulator : IDisposable
                 var (addr, args) = msg.Value;
                 if (addr == "/?")
                 {
-                    var b = Osc.Encode("/?", "WING,127.0.0.1,PGM,ngc-full,SIM,0.0.0-sim");
+                    var b = Osc.Encode("/*", "WING,127.0.0.1,PGM,ngc-full,SIM,0.0.0-sim");
                     await udp.SendAsync(b, b.Length, r.RemoteEndPoint);
                 }
                 else if (addr == "/*S") { _subscriber = r.RemoteEndPoint; _subUntil = DateTime.UtcNow.AddSeconds(10); }
@@ -103,7 +103,7 @@ public sealed class WingSimulator : IDisposable
         {
             var line = (await Task.Run(Console.ReadLine))?.Trim().ToLowerInvariant();
             if (line is null) { await Task.Delay(Timeout.Infinite); return; }
-            int mg = line == "n" ? 7 : line == "p" ? 8 : 0; // Standard-Mute-Gruppen der Userbuttons
+            int mg = line == "n" ? 7 : line == "p" ? 6 : 0; // Standard-Mute-Gruppen der Userbuttons
             if (mg != 0 && !await sim.PressAsync(mg)) Console.WriteLine("[SIM] Kein Tool verbunden/abonniert");
         }
     }

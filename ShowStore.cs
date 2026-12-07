@@ -13,7 +13,23 @@ public class ShowStore
     {
         _path = path;
         if (File.Exists(path))
+        {
             Show = JsonSerializer.Deserialize<Show>(File.ReadAllText(path), Opt) ?? new Show();
+            Backup();
+        }
+    }
+
+    /// <summary>Beim Programmstart eine Kopie in "backups" ablegen (die letzten 20 bleiben erhalten).</summary>
+    void Backup()
+    {
+        try
+        {
+            var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_path))!, "backups");
+            Directory.CreateDirectory(dir);
+            File.Copy(_path, Path.Combine(dir, $"show-{DateTime.Now:yyyyMMdd-HHmmss}.json"), true);
+            foreach (var old in Directory.GetFiles(dir, "show-*.json").OrderDescending().Skip(20)) File.Delete(old);
+        }
+        catch (Exception e) { Console.WriteLine("Sicherungskopie nicht möglich: " + e.Message); }
     }
 
     public void Replace(Show show)

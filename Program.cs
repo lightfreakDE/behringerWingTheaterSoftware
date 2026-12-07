@@ -18,12 +18,23 @@ var engine = new SceneEngine(store, wing);
 var sim = new WingSimulator(); // eingebauter Wing-Ersatz zum Testen ohne Pult
 
 var app = builder.Build();
+
+async Task<(string Report, string File)> DiagnoseAsync(string ip)
+{
+    var report = await WingDiagnostics.RunAsync(ip);
+    var file = Path.Combine(builder.Environment.ContentRootPath, "wing-diagnose.txt");
+    await File.WriteAllTextAsync(file, report);
+    return (report, file);
+}
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/api/show", () => store.Show);
 app.MapPut("/api/show", (Show show) =>
 {
+    static int Count(Show s) => s.Actors.Count + s.Roles.Count + s.Groups.Count + s.Scenes.Count;
+    if (Count(show) == 0 && Count(store.Show) > 1)
+        return Results.Problem("Leeren Stand nicht gespeichert, das Projekt bleibt erhalten. Bitte Seite neu laden.", statusCode: 409);
     // Laufzeit-Zustand (aktuelle Szene, DCA-Belegung) bleibt serverseitig maßgeblich
     show.CurrentScene = Math.Clamp(store.Show.CurrentScene, -1, show.Scenes.Count - 1);
     show.Assignment = store.Show.Assignment;
@@ -52,13 +63,27 @@ app.MapPost("/api/connect", async (ConnectRequest req) =>
 {
     try
     {
+        if (req.Ip.Trim() is var ip && ip.Length > 0 && ip != "127.0.0.1")
+        {
+            store.Show.Settings.WingIp = ip; // schon vor dem Versuch merken
+            store.Replace(store.Show);
+        }
         await wing.ConnectAsync(req.Ip.Trim());
         await engine.RefreshDcasAsync();
-        store.Show.Settings.WingIp = req.Ip.Trim();
-        store.Replace(store.Show);
         return Results.Ok(new { info = wing.Info });
     }
-    catch (Exception e) { return Results.Problem(e.Message, statusCode: 502); }
+    catch (Exception e)
+    {
+        // Diagnose gleich mitschreiben: im Netz der Wing gibt es oft kein Internet
+        try
+        {
+            var (report, file) = await DiagnoseAsync(req.Ip);
+            var verdict = report[(report.IndexOf("Einschätzung:") + "Einschätzung:".Length)..].Trim();
+            var nl = Environment.NewLine;
+            return Results.Problem($"{e.Message}{nl}{nl}Diagnose: {verdict}{nl}{nl}Bericht gespeichert unter: {file}", statusCode: 502);
+        }
+        catch { return Results.Problem(e.Message, statusCode: 502); }
+    }
 });
 // Testmodus: Simulator starten und sich sofort damit verbinden
 app.MapPost("/api/sim/start", async () =>
@@ -82,6 +107,13 @@ app.MapPost("/api/sim/press/{dir}", async (string dir) =>
 {
     int mg = dir == "next" ? store.Show.Settings.NextMuteGroup : store.Show.Settings.PrevMuteGroup;
     return await sim.PressAsync(mg) ? Results.Ok() : Results.Problem("Simulator läuft nicht oder ist nicht verbunden", statusCode: 409);
+});
+// Wing-Suche und Verbindungsdiagnose (funktionieren ohne Internet)
+app.MapGet("/api/discover", () => WingDiagnostics.DiscoverAsync(store.Show.Settings.WingIp));
+app.MapPost("/api/diagnose", async (ConnectRequest req) =>
+{
+    var (report, file) = await DiagnoseAsync(req.Ip);
+    return new { report, file };
 });
 app.MapPost("/api/disconnect", () => { wing.Disconnect(); return Results.Ok(); });
 

@@ -11,7 +11,9 @@ public sealed class WingClient : IDisposable
     CancellationTokenSource? _cts;
     readonly ConcurrentDictionary<string, TaskCompletionSource<object[]>> _pending = new();
 
-    public bool Connected => _udp != null;
+    volatile bool _ready;
+    /// <summary>Erst wahr, wenn die Wing auf die Anfrage geantwortet hat.</summary>
+    public bool Connected => _ready;
     public string Info { get; private set; } = "";
     /// <summary>Wird für jedes Event (Subscription) aufgerufen.</summary>
     public event Action<string, object[]>? EventReceived;
@@ -30,8 +32,13 @@ public sealed class WingClient : IDisposable
             var reply = await GetAsync("/?", 1500, 2);
             Info = reply.Length > 0 ? reply[0]?.ToString() ?? "" : "";
         }
-        catch { Disconnect(); throw new IOException($"Keine Antwort von {host}:{port}"); }
+        catch
+        {
+            Disconnect();
+            throw new IOException($"Keine Antwort von {host}:{port}. Prüfe: selbes Netz wie die Wing? OSC am Pult nicht gesperrt (Setup -> Remote -> Remote Lock)? ");
+        }
         await SendAsync("/*S");
+        _ready = true;
         _ = Task.Run(async () =>
         {
             while (!token.IsCancellationRequested)
@@ -43,6 +50,7 @@ public sealed class WingClient : IDisposable
 
     public void Disconnect()
     {
+        _ready = false;
         _cts?.Cancel();
         _udp?.Dispose();
         _udp = null; _cts = null; Info = "";
@@ -58,6 +66,8 @@ public sealed class WingClient : IDisposable
                 var msg = Osc.Decode(r.Buffer);
                 if (msg is null) continue;
                 var (addr, args) = msg.Value;
+                // Die echte Wing (FW 3.1) beantwortet die Anfrage "/?" mit der Adresse "/*"
+                if (addr == "/*" && args.FirstOrDefault() is string id && id.StartsWith("WING,")) addr = "/?";
                 if (_pending.TryRemove(addr, out var tcs)) tcs.TrySetResult(args);
                 try { EventReceived?.Invoke(addr, args); } catch { }
             }

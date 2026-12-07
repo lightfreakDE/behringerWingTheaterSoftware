@@ -15,7 +15,14 @@ public class Group { public string Id { get; set; } = ""; public string Name { g
 
 public class SceneItem { public string Type { get; set; } = "role"; public string Id { get; set; } = ""; }
 
-public class Scene { public string Id { get; set; } = ""; public string Name { get; set; } = ""; public List<SceneItem> Items { get; set; } = new(); }
+public class Scene
+{
+    public string Id { get; set; } = "";
+    /// <summary>Frei vergebbare Szenennummer (Text, z.B. "3", "2.1" oder "4a").</summary>
+    public string Number { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<SceneItem> Items { get; set; } = new();
+}
 
 public class Settings
 {
@@ -25,7 +32,7 @@ public class Settings
     public string PrevButton { get; set; } = "/$ctl/user/1/2/bu";
     /// <summary>Freie Mute-Gruppen (1..8), die als Taster-Signal dienen. Dürfen KEINE Kanäle enthalten.</summary>
     public int NextMuteGroup { get; set; } = 7;
-    public int PrevMuteGroup { get; set; } = 8;
+    public int PrevMuteGroup { get; set; } = 6;
     public int AbsentDca { get; set; } = 16;
     /// <summary>Automix-Gruppe der Wing für die auftretenden Rollen: "X", "Y" oder "OFF" (Tool fasst den Automix nicht an).</summary>
     public string AutomixGroup { get; set; } = "X";

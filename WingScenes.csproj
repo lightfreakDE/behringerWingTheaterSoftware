@@ -4,8 +4,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>WingScenes</RootNamespace>
+    <Version>1.0.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Remove="app\**" />
+    <None Remove="app\**" />
   </ItemGroup>
 </Project>

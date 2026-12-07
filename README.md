@@ -13,6 +13,7 @@ Web-Tool für Theaterproduktionen, in denen jeder Sprecher ein Headset hat und m
 - Gruppen für Rollen, die immer zusammen auftreten (zum Beispiel „Wachen“). Eine Gruppe teilt sich eine DCA.
 
 **Szenen**
+- Jede Szene hat eine eigene, frei vergebbare Szenennummer (zum Beispiel „3“ oder „2a“) und einen Namen. Die Reihenfolge beim Durchschalten richtet sich nach der Position in der Liste, nicht nach der Nummer.
 - Pro Szene wählst du die auftretenden Rollen und Gruppen. Die Reihenfolge des Anklickens bestimmt die DCA-Reihenfolge.
 - Eine Vorschau zeigt, welche Rolle auf welche DCA kommt und welche Rollen neu sind, bleiben oder abwesend sind. Außerdem zeigt sie Warnungen, etwa eine Rolle ohne Kanal.
 
@@ -30,6 +31,14 @@ Web-Tool für Theaterproduktionen, in denen jeder Sprecher ein Headset hat und m
 - *DCA-Nummern pro Rolle beibehalten:* Wer schon in der vorherigen Szene dabei war, bleibt auf seiner DCA. Aus: DCAs werden pro Szene neu ab 1 vergeben.
 - *Neu auftretende Rollen starten stumm:* Das Mikro wird erst beim Auftritt geöffnet. Aus: sofort offen.
 - *Rollen, die bleiben, behalten ihren Mute-Zustand.* Aus: Sie werden beim Wechsel geöffnet.
+
+**Fehlersuche**
+- „Wing suchen“ findet Pulte im lokalen Netz.
+- „Verbindung prüfen“ (Tab „Pult“) testet Netzwerk, Ping, Wing-Suche und OSC und speichert einen Bericht (`wing-diagnose.txt`).
+
+**Datensicherheit**
+- Die IP der Wing wird gemerkt.
+- Beim Start legt das Tool eine Kopie der `show.json` im Ordner `backups` ab (die letzten 20).
 
 **Testmodus**
 - Ein eingebauter Wing-Simulator (Knopf „Testmodus starten“) erlaubt es, alles ohne Pult auszuprobieren, inklusive simulierter Userbutton-Drücke.

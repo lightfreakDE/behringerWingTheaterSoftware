@@ -3,5 +3,7 @@ obj/
 app/
 show.json
 show.json.tmp
+backups/
+wing-diagnose.txt
 *.log
 .vs/

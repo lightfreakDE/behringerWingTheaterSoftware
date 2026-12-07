@@ -156,7 +156,7 @@ public class SceneEngine
             var set = show.Settings;
             var scene = show.Scenes[index];
             var plan = Plan(show, scene);
-            AddLog($"Szene {index + 1}: {scene.Name}");
+            AddLog($"Szene {(string.IsNullOrWhiteSpace(scene.Number) ? (index + 1).ToString() : scene.Number)}: {scene.Name}");
             foreach (var w in plan.Warnings) AddLog("  Warnung: " + w);
 
             // Mute-Zustände der alten DCAs lesen, BEVOR irgendetwas überschrieben wird
@@ -284,6 +284,17 @@ public class SceneEngine
     public async Task SetupButtonsAsync()
     {
         var s = _store.Show.Settings;
+        if (s.NextMuteGroup == s.PrevMuteGroup) throw new InvalidOperationException("Weiter und Zurück brauchen zwei verschiedene Mute-Gruppen.");
+        // Vor dem ersten Schreibzugriff prüfen: eine belegte Mute-Gruppe würde bei jedem Tastendruck Kanäle stummschalten
+        var usage = await MuteGroupUsageAsync();
+        var busy = new[] { s.NextMuteGroup, s.PrevMuteGroup }.Where(usage.ContainsKey).ToList();
+        if (busy.Count > 0)
+        {
+            var free = Enumerable.Range(1, 8).Where(g => !usage.ContainsKey(g)).ToList();
+            throw new InvalidOperationException(
+                string.Join(" ", busy.Select(g => $"Mute-Gruppe {g} ist belegt ({string.Join(", ", usage[g])})."))
+                + $" Nichts geändert. Freie Gruppen: {(free.Count > 0 ? string.Join(", ", free) : "keine")}.");
+        }
         async Task One(string prefix, int mg, string label)
         {
             await _wing.SendAsync(prefix + "/mode", "MGRP");
@@ -295,6 +306,24 @@ public class SceneEngine
         await One(s.NextButton, s.NextMuteGroup, "SZENE +");
         await One(s.PrevButton, s.PrevMuteGroup, "SZENE -");
         AddLog($"Userbuttons {s.NextButton} / {s.PrevButton} auf Mute-Gruppen {s.NextMuteGroup}/{s.PrevMuteGroup} eingerichtet");
+    }
+
+    /// <summary>Welche Kanäle/Busse sind welcher Mute-Gruppe zugeordnet (Tags #M1..#M8)? Bricht ab, wenn etwas nicht lesbar ist.</summary>
+    async Task<Dictionary<int, List<string>>> MuteGroupUsageAsync()
+    {
+        var usage = new Dictionary<int, List<string>>();
+        foreach (var (type, count) in new[] { ("ch", 40), ("aux", 8), ("bus", 16), ("main", 4), ("mtx", 8) })
+            for (int n = 1; n <= count; n++)
+            {
+                var reply = await _wing.GetAsync($"/{type}/{n}/tags");
+                foreach (Match m in Regex.Matches(reply.FirstOrDefault()?.ToString() ?? "", @"#M(\d+)"))
+                {
+                    int g = int.Parse(m.Groups[1].Value);
+                    if (!usage.TryGetValue(g, out var list)) usage[g] = list = new();
+                    list.Add($"{type} {n}");
+                }
+            }
+        return usage;
     }
 
     void OnWingEvent(string addr, object[] args)

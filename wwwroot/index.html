@@ -30,7 +30,8 @@
   .scene-card.current { border-color:var(--ok); box-shadow:0 0 0 1px var(--ok); }
   .scene-head { display:flex; gap:8px; align-items:center; padding:8px 10px; }
   .scene-head .num { color:var(--dim); width:28px; }
-  .scene-head input { flex:1; }
+  .scene-head input { flex:1; min-width:0; }
+  .scene-head input.snum, input.snum { flex:0 0 80px; width:80px; text-align:center; }
   .scene-body { padding:8px 12px 12px; border-top:1px solid var(--line); display:none; }
   .scene-card.open .scene-body { display:block; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
@@ -65,6 +66,7 @@
   <span><span class="dot" id="dot"></span><span id="connText">Nicht verbunden</span></span>
   <input id="ip" placeholder="Wing-IP" size="14">
   <button id="btnConn">Verbinden</button>
+  <button id="btnFind" title="Sucht Wing-Pulte im lokalen Netz und trägt die IP ein">Wing suchen</button>
   <button id="btnSim" title="Startet eine simulierte Wing in diesem Programm und verbindet sich damit (zum Testen ohne Pult)">Testmodus starten</button>
   <span id="simPress" class="hidden" title="Simuliert einen Druck auf die Userbuttons am Pult">
     Userbutton am Pult: <button id="simPrev">◀</button><button id="simNext">▶</button>
@@ -98,7 +100,7 @@
     <section>
       <h2>Szenen</h2>
       <div id="scenes"></div>
-      <div class="row"><input id="newScene" placeholder="Szenenname"><button id="addScene">Szene hinzufügen</button></div>
+      <div class="row"><input id="newSceneNum" class="snum" placeholder="Nr."><input id="newScene" placeholder="Szenenname"><button id="addScene">Szene hinzufügen</button></div>
     </section>
   </div>
 
@@ -138,6 +140,13 @@
       <div class="hint">Nötig, wenn das Pult neu gestartet wurde oder du die Zuordnung auf der Wing von Hand geändert hast. Die nächste Szene wird dann wie ein Neuanfang behandelt, alle Rollen gelten als „neu“ (bei aktiver Option „starten stumm“ also stumm).</div>
     </section>
     <section>
+      <h2>Verbindung prüfen</h2>
+      <p class="hint">Prüft Netzwerk, Wing-Suche, Ping und OSC-Antwort für die oben eingetragene IP. Funktioniert ohne Internet. Der Bericht wird zusätzlich als Datei gespeichert, damit du ihn später weitergeben kannst.</p>
+      <button id="btnDiag">Verbindung prüfen</button>
+      <div class="hint" id="diagFile" style="margin:6px 0"></div>
+      <pre id="diag" class="hidden"></pre>
+    </section>
+    <section>
       <h2>Protokoll</h2>
       <pre id="log"></pre>
     </section>
@@ -159,7 +168,9 @@ async function api(path, method = 'GET', body) {
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r.headers.get('content-type')?.includes('json') ? r.json() : null;
 }
-function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => api('show', 'PUT', show).catch(e => alert(e.message)), 300); }
+let loaded = false; // erst nach erfolgreichem Laden darf gespeichert werden, sonst würde ein leerer Stand das Projekt überschreiben
+function rememberIp(ip) { $('ip').value = ip; if (loaded && ip !== '127.0.0.1') { show.settings.wingIp = ip.trim(); save(); } }
+function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => api('show', 'PUT', show).catch(e => alert(e.message)), 300); }
 
 /* ---------- Besetzung ---------- */
 function renderCast() {
@@ -207,8 +218,9 @@ function renderScenes() {
     const chip = (t, id, label) => `<span class="chip ${t === 'group' ? 'grp' : ''} ${has(t, id) ? 'sel' : ''}" data-tog="${i}|${t}|${id}">${has(t, id) ? order(t, id) + ' · ' : ''}${esc(label)}</span>`;
     return `<div class="scene-card ${i === show.currentScene ? 'current' : ''} ${i === openScene ? 'open' : ''}">
       <div class="scene-head">
-        <span class="num">${i + 1}</span>
-        <input value="${esc(s.name)}" data-sn="${i}">
+        <span class="num" title="Position in der Reihenfolge">${i + 1}</span>
+        <input class="snum" value="${esc(s.number)}" data-snum="${i}" placeholder="Nr." title="Szenennummer">
+        <input value="${esc(s.name)}" data-sn="${i}" placeholder="Szenenname">
         <button data-up="${i}" title="Nach oben">↑</button><button data-down="${i}" title="Nach unten">↓</button>
         <button data-open="${i}">${i === openScene ? 'Zuklappen' : 'Bearbeiten'}</button>
         <button class="primary" data-apply="${i}">Anwenden</button>
@@ -235,8 +247,14 @@ async function loadPlan(i) {
     + `<div>Abwesend (DCA ${show.settings.absentDca}, stumm): ${p.absentChannels.length ? 'Kanal ' + p.absentChannels.join(', ') : '–'}</div>`
     + p.warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
 }
-$('addScene').onclick = () => { const n = $('newScene').value.trim(); if (!n) return; show.scenes.push({ id: uid(), name: n, items: [] }); $('newScene').value = ''; openScene = show.scenes.length - 1; save(); renderAll(); };
-$('tab-scenes').addEventListener('input', e => { if (e.target.dataset.sn !== undefined) { show.scenes[+e.target.dataset.sn].name = e.target.value; save(); } });
+$('addScene').onclick = () => { const n = $('newScene').value.trim(); if (!n) return; show.scenes.push({ id: uid(), number: $('newSceneNum').value.trim(), name: n, items: [] }); $('newScene').value = ''; $('newSceneNum').value = ''; openScene = show.scenes.length - 1; save(); renderAll(); };
+$('tab-scenes').addEventListener('input', e => {
+  const d = e.target.dataset;
+  if (d.sn !== undefined) show.scenes[+d.sn].name = e.target.value;
+  else if (d.snum !== undefined) show.scenes[+d.snum].number = e.target.value;
+  else return;
+  save(); updateTitle();
+});
 $('tab-scenes').addEventListener('click', async e => {
   const d = e.target.dataset;
   if (d.open !== undefined) { openScene = openScene === +d.open ? null : +d.open; renderScenes(); return; }
@@ -280,7 +298,11 @@ $('btnSetupButtons').onclick = async () => { try { await api('show', 'PUT', show
 $('btnConn').onclick = async () => {
   try {
     if (status.connected) await api('disconnect', 'POST');
-    else await api('connect', 'POST', { ip: $('ip').value });
+    else {
+      const ip = $('ip').value.trim();
+      if (ip && ip !== '127.0.0.1') show.settings.wingIp = ip; // IP merken, auch wenn die Verbindung scheitert
+      await api('connect', 'POST', { ip });
+    }
   } catch (e) { alert(e.message); }
   refreshStatus();
 };
@@ -297,6 +319,35 @@ $('btnSim').onclick = async () => {
 $('simNext').onclick = async () => { try { await api('sim/press/next', 'POST'); } catch (e) { alert(e.message); } setTimeout(refreshStatus, 400); };
 $('simPrev').onclick = async () => { try { await api('sim/press/prev', 'POST'); } catch (e) { alert(e.message); } setTimeout(refreshStatus, 400); };
 
+function updateTitle() {
+  const cur = show.scenes[status.current];
+  $('curScene').firstChild.textContent = cur ? (cur.number ? `Szene ${cur.number}: ${cur.name}` : cur.name) : 'Keine Szene aktiv';
+}
+
+$('btnFind').onclick = async () => {
+  const b = $('btnFind'); b.disabled = true; b.textContent = 'Suche …';
+  try {
+    const list = await api('discover');
+    if (!list.length) alert('Keine Wing gefunden. Bist du im selben Netz wie das Pult? Details: Tab "Pult" -> "Verbindung prüfen".');
+    else {
+      $('ip').value = list[0].ip;
+      rememberIp(list[0].ip);
+      const NL = String.fromCharCode(10);
+      alert(['Gefunden:', ...list.map(d => `${d.ip}  ${d.name}  (${d.model}, ${d.firmware})`), '', `${list[0].ip} wurde eingetragen.`].join(NL));
+    }
+  } catch (e) { alert(e.message); }
+  b.disabled = false; b.textContent = 'Wing suchen';
+};
+$('btnDiag').onclick = async () => {
+  const b = $('btnDiag'); b.disabled = true; b.textContent = 'Prüfe …';
+  try {
+    const r = await api('diagnose', 'POST', { ip: $('ip').value });
+    $('diag').textContent = r.report; $('diag').classList.remove('hidden');
+    $('diagFile').textContent = 'Gespeichert unter: ' + r.file;
+  } catch (e) { alert(e.message); }
+  b.disabled = false; b.textContent = 'Verbindung prüfen';
+};
+
 async function refreshStatus() {
   try { status = await api('status'); } catch { return; }
   const changed = show.currentScene !== status.current;
@@ -308,8 +359,7 @@ async function refreshStatus() {
   $('btnSim').classList.toggle('primary', !!status.simulator);
   $('simPress').classList.toggle('hidden', !(status.simulator && status.connected));
   $('connText').textContent = status.connected ? (status.simulator ? 'Verbunden (Simulator)' : 'Verbunden') : 'Nicht verbunden';
-  const cur = show.scenes[status.current];
-  $('curScene').firstChild.textContent = cur ? `${status.current + 1}. ${cur.name}` : 'Keine Szene aktiv';
+  updateTitle();
   $('curSub').textContent = status.connected ? status.info : '';
   $('log').textContent = status.log.join('\n');
   $('dcas').innerHTML = (status.dcas || []).map(d => {
@@ -326,7 +376,14 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 });
 
 function renderAll() { renderCast(); renderScenes(); renderDesk(); }
-(async () => { show = await api('show'); renderAll(); await refreshStatus(); setInterval(refreshStatus, 1500); })();
+$('ip').addEventListener('change', e => rememberIp(e.target.value));
+(async () => {
+  while (!loaded) {
+    try { show = await api('show'); loaded = true; }
+    catch { $('curScene').firstChild.textContent = 'Projekt wird geladen …'; await new Promise(r => setTimeout(r, 1500)); }
+  }
+  renderAll(); await refreshStatus(); setInterval(refreshStatus, 1500);
+})();
 </script>
 </body>
 </html>

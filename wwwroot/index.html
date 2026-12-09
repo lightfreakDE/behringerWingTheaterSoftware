@@ -44,6 +44,22 @@
   .hint { color:var(--dim); font-size:12px; }
   .opt { margin:10px 0 14px; } .opt .hint { margin:4px 0 0 24px; line-height:1.5; }
   .hidden { display:none; }
+  .sv-now { background:var(--panel); border:2px solid var(--ok); border-radius:12px; padding:18px 22px; margin-bottom:18px; }
+  .sv-label { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
+  .sv-title { font-size:34px; font-weight:700; line-height:1.15; margin-bottom:14px; }
+  .sv-next .sv-title { font-size:26px; }
+  .sv-next { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px 22px; }
+  .sv-cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:6px; }
+  .sv-col { border-radius:10px; padding:12px 14px; background:#171a20; border:1px solid var(--line); }
+  .sv-col h3 { margin:0 0 8px; font-size:14px; }
+  .sv-col.in { border-color:var(--ok); } .sv-col.in h3 { color:var(--ok); }
+  .sv-col.out { border-color:var(--bad); } .sv-col.out h3 { color:var(--bad); }
+  .sv-col.stay h3 { color:var(--dim); }
+  .sv-role { font-size:22px; font-weight:600; padding:3px 0; } .sv-role small { font-size:14px; font-weight:400; color:var(--dim); margin-left:8px; }
+  .sv-now .sv-role { display:inline-block; margin:0 22px 6px 0; }
+  .sv-none { color:var(--dim); font-size:15px; }
+  .sv-go { margin-top:16px; font-size:20px; padding:12px 26px; }
+  .warnbar { background:#4a3513; border-bottom:1px solid #8a6420; color:#ffd596; padding:8px 16px; font-size:13px; line-height:1.5; }
   body { padding-bottom:96px; }
   footer { position:fixed; left:0; right:0; bottom:0; z-index:6; background:var(--panel); border-top:1px solid var(--line); padding:8px 10px; overflow-x:auto; }
   #dcas { display:grid; grid-template-columns:repeat(16, minmax(68px, 1fr)); gap:6px; min-width:1150px; }
@@ -72,13 +88,19 @@
     Userbutton am Pult: <button id="simPrev">◀</button><button id="simNext">▶</button>
   </span>
 </header>
+<div id="warnbar" class="warnbar hidden"></div>
 <nav>
-  <button data-tab="cast" class="active">Besetzung</button>
+  <button data-tab="show" class="active">Show</button>
+  <button data-tab="cast">Besetzung</button>
   <button data-tab="scenes">Szenen</button>
   <button data-tab="desk">Pult</button>
 </nav>
 <main>
-  <div id="tab-cast">
+  <div id="tab-show">
+    <div id="showView"></div>
+  </div>
+
+  <div id="tab-cast" class="hidden">
     <section>
       <h2>Schauspieler</h2>
       <table id="actors"></table>
@@ -170,7 +192,7 @@ async function api(path, method = 'GET', body) {
 }
 let loaded = false; // erst nach erfolgreichem Laden darf gespeichert werden, sonst würde ein leerer Stand das Projekt überschreiben
 function rememberIp(ip) { $('ip').value = ip; if (loaded && ip !== '127.0.0.1') { show.settings.wingIp = ip.trim(); save(); } }
-function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => api('show', 'PUT', show).catch(e => alert(e.message)), 300); }
+function save() { if (!loaded) return; renderShow(); clearTimeout(saveTimer); saveTimer = setTimeout(() => api('show', 'PUT', show).catch(e => alert(e.message)), 300); }
 
 /* ---------- Besetzung ---------- */
 function renderCast() {
@@ -362,20 +384,63 @@ async function refreshStatus() {
   updateTitle();
   $('curSub').textContent = status.connected ? status.info : '';
   $('log').textContent = status.log.join('\n');
+  const wb = $('warnbar'); const ws = status.warnings || [];
+  wb.classList.toggle('hidden', !ws.length);
+  wb.innerHTML = ws.length ? '<b>Beim letzten Szenenwechsel:</b><br>' + ws.map(w => '⚠ ' + esc(w)).join('<br>') : '';
   $('dcas').innerHTML = (status.dcas || []).map(d => {
     const cls = ['dca', d.absent ? 'absent' : '', !d.name ? 'empty' : '', d.muted === true ? 'muted' : d.muted === false ? 'open' : ''].join(' ');
     const st = d.muted === true ? 'STUMM' : d.muted === false ? 'OFFEN' : '–';
     return `<div class="${cls}" title="${esc(d.name)}"><div class="n">DCA ${d.dca}</div><div class="nm">${esc(d.name) || '–'}</div><div class="st">${st}</div></div>`;
   }).join('');
-  if (changed) renderScenes();
+  if (changed) { renderScenes(); renderShow(); }
 }
 
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
-  ['cast', 'scenes', 'desk'].forEach(t => $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
+  ['show', 'cast', 'scenes', 'desk'].forEach(t => $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
 });
 
-function renderAll() { renderCast(); renderScenes(); renderDesk(); }
+/* ---------- Show-Ansicht ---------- */
+function rolesOf(scene) {
+  const ids = [];
+  for (const it of scene.items) {
+    if (it.type === 'group') { const g = show.groups.find(x => x.id === it.id); (g ? g.roleIds : []).forEach(r => ids.push(r)); }
+    else ids.push(it.id);
+  }
+  return [...new Set(ids)].map(id => show.roles.find(r => r.id === id)).filter(Boolean);
+}
+const actorOf = r => (show.actors.find(a => a.id === r.actorId) || {}).name || '';
+const sceneLabel = (s, i) => (s.number ? `Szene ${s.number}` : `Szene ${i + 1}`) + (s.name ? ` – ${s.name}` : '');
+const roleHtml = r => `<div class="sv-role">${esc(r.name)}${actorOf(r) ? `<small>${esc(actorOf(r))}</small>` : ''}</div>`;
+const listHtml = list => list.length ? list.map(roleHtml).join('') : '<div class="sv-none">niemand</div>';
+
+function renderShow() {
+  const cur = show.scenes[show.currentScene];
+  const nextIdx = show.currentScene + 1;
+  const next = show.scenes[nextIdx];
+  const curRoles = cur ? rolesOf(cur) : [];
+  let html = `<div class="sv-now"><div class="sv-label">Jetzt auf der Bühne</div>`;
+  if (cur) html += `<div class="sv-title">${esc(sceneLabel(cur, show.currentScene))}</div>` + (curRoles.length ? curRoles.map(roleHtml).join('') : '<div class="sv-none">niemand</div>');
+  else html += `<div class="sv-title">Noch keine Szene aktiv</div>`;
+  html += '</div>';
+
+  html += '<div class="sv-next">';
+  if (next) {
+    const nextRoles = rolesOf(next);
+    const curIds = new Set(curRoles.map(r => r.id)), nextIds = new Set(nextRoles.map(r => r.id));
+    html += `<div class="sv-label">Als nächstes</div><div class="sv-title">${esc(sceneLabel(next, nextIdx))}</div><div class="sv-cols">`
+      + `<div class="sv-col in"><h3>Kommen auf die Bühne</h3>${listHtml(nextRoles.filter(r => !curIds.has(r.id)))}</div>`
+      + `<div class="sv-col out"><h3>Verlassen die Bühne</h3>${listHtml(curRoles.filter(r => !nextIds.has(r.id)))}</div>`
+      + `<div class="sv-col stay"><h3>Bleiben</h3>${listHtml(nextRoles.filter(r => curIds.has(r.id)))}</div></div>`;
+  } else if (cur) html += '<div class="sv-label">Als nächstes</div><div class="sv-title">Ende der Show</div>';
+  else html += '<div class="sv-label">Als nächstes</div><div class="sv-title">Keine Szenen angelegt</div>';
+  html += '</div>';
+  if (next) html += `<button class="primary sv-go" id="svNext">Weiter zu ${esc(next.number ? 'Szene ' + next.number : 'Szene ' + (nextIdx + 1))} ▶</button>`;
+  $('showView').innerHTML = html;
+  const b = $('svNext'); if (b) b.onclick = async () => { try { await api('next', 'POST'); } catch (e) { alert(e.message); } refreshStatus(); };
+}
+
+function renderAll() { renderShow(); renderCast(); renderScenes(); renderDesk(); }
 $('ip').addEventListener('change', e => rememberIp(e.target.value));
 (async () => {
   while (!loaded) {

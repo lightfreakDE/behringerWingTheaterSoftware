@@ -50,6 +50,7 @@ app.MapGet("/api/status", () => new
     info = wing.Info,
     current = store.Show.CurrentScene,
     simulator = sim.Running,
+    warnings = engine.Warnings,
     dcas = engine.DcaSnapshot(),
     log = engine.Log
 });

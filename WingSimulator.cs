@@ -13,6 +13,7 @@ public sealed class WingSimulator : IDisposable
     IPEndPoint? _subscriber;
     DateTime _subUntil = DateTime.MinValue;
 
+    readonly double _drop = double.TryParse(Environment.GetEnvironmentVariable("WINGSCENES_SIM_DROP"), System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0; // Testhilfe: Anteil verlorener Schreibzugriffe
     public bool Running => _udp != null;
     public int Port { get; private set; }
 
@@ -75,6 +76,7 @@ public sealed class WingSimulator : IDisposable
                 }
                 else
                 {
+                    if (_drop > 0 && Random.Shared.NextDouble() < _drop) { Console.WriteLine($"[SIM] (verloren) {addr}"); continue; }
                     _values[addr] = args[0];
                     Console.WriteLine($"[SIM] {addr} = {args[0]}  (von Port {r.RemoteEndPoint.Port})");
                     var sub = _subscriber;

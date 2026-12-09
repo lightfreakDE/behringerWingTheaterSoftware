@@ -138,6 +138,43 @@ public class SceneEngine
         return string.Join(sep, tokens);
     }
 
+    // ---- Schreiben mit Rückprüfung (UDP kann Pakete verlieren, die Wing bestätigt Schreibzugriffe nicht) ----
+    readonly List<string> _warnings = new();
+    public IReadOnlyList<string> Warnings { get { lock (_warnings) return _warnings.ToList(); } }
+    void Warn(string s) { lock (_warnings) _warnings.Add(s); AddLog("  Warnung: " + s); }
+
+    static bool SameValue(string addr, object[] reply, object expected)
+    {
+        switch (expected)
+        {
+            case int i:
+                return reply.LastOrDefault() switch { int r => r == i, float f => (int)Math.Round(f) == i, string s => s == i.ToString(), _ => false };
+            case string str:
+                var got = reply.FirstOrDefault()?.ToString() ?? "";
+                if (addr.EndsWith("/tags")) // Reihenfolge der Tags ist egal
+                {
+                    static HashSet<string> T(string x) => Regex.Split(x, @"[,\s]+").Where(t => t.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    return T(got).SetEquals(T(str));
+                }
+                return string.Equals(got.Trim(), str.Trim(), StringComparison.OrdinalIgnoreCase);
+            default: return false;
+        }
+    }
+
+    /// <summary>Schreibt einen Wert, liest ihn zurück und wiederholt bis zu 3 Mal. Meldet eine Warnung, wenn er nicht übernommen wurde.</summary>
+    async Task<bool> WriteVerifiedAsync(string addr, object value)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            await _wing.SendAsync(addr, value);
+            await Task.Delay(15);
+            try { if (SameValue(addr, await _wing.GetAsync(addr, 500, 1), value)) return true; }
+            catch (TimeoutException) { }
+        }
+        Warn($"{addr} wurde von der Wing nicht übernommen");
+        return false;
+    }
+
     static bool? ToBool(object[] args) => args.LastOrDefault() switch
     {
         int i => i != 0,
@@ -154,6 +191,7 @@ public class SceneEngine
         try
         {
             var set = show.Settings;
+            lock (_warnings) _warnings.Clear();
             var scene = show.Scenes[index];
             var plan = Plan(show, scene);
             AddLog($"Szene {(string.IsNullOrWhiteSpace(scene.Number) ? (index + 1).ToString() : scene.Number)}: {scene.Name}");
@@ -167,25 +205,33 @@ public class SceneEngine
                 catch (TimeoutException) { AddLog($"  Warnung: Mute-Zustand von DCA {a.PrevDca} nicht lesbar ({a.Name})"); }
             }
 
+            var tagsAfter = new Dictionary<int, string>();
             async Task SetTag(int ch, int dca)
             {
-                string cur = "";
-                try { var r = await _wing.GetAsync($"/ch/{ch}/tags"); cur = r.Length > 0 ? r[0]?.ToString() ?? "" : ""; } catch (TimeoutException) { }
+                string cur;
+                try { var r = await _wing.GetAsync($"/ch/{ch}/tags"); cur = r.Length > 0 ? r[0]?.ToString() ?? "" : ""; }
+                catch (TimeoutException)
+                {
+                    // Nie blind schreiben: sonst gingen vorhandene Tags (z.B. Mute-Gruppen #M1) verloren
+                    Warn($"Tags von Kanal {ch} nicht lesbar, Kanal wurde NICHT auf DCA {dca} gesetzt");
+                    return;
+                }
                 var next = WithDcaTag(cur, dca);
-                if (next != cur) await _wing.SendAsync($"/ch/{ch}/tags", next);
+                if (next != cur && !await WriteVerifiedAsync($"/ch/{ch}/tags", next)) return;
+                tagsAfter[ch] = next;
             }
 
             foreach (var a in plan.Active)
             {
                 foreach (var ch in a.Channels) await SetTag(ch, a.Dca);
-                await _wing.SendAsync($"/dca/{a.Dca}/name", Trunc(a.Name));
+                await WriteVerifiedAsync($"/dca/{a.Dca}/name", Trunc(a.Name));
 
                 string mute;
-                if (a.IsNew) { await _wing.SendAsync($"/dca/{a.Dca}/mute", set.NewRolesStartMuted ? 1 : 0); mute = set.NewRolesStartMuted ? "neu, stumm" : "neu, offen"; }
-                else if (!set.StayingRolesKeepMute) { await _wing.SendAsync($"/dca/{a.Dca}/mute", 0); mute = "bleibt, geöffnet"; }
+                if (a.IsNew) { await WriteVerifiedAsync($"/dca/{a.Dca}/mute", set.NewRolesStartMuted ? 1 : 0); mute = set.NewRolesStartMuted ? "neu, stumm" : "neu, offen"; }
+                else if (!set.StayingRolesKeepMute) { await WriteVerifiedAsync($"/dca/{a.Dca}/mute", 0); mute = "bleibt, geöffnet"; }
                 else if (a.PrevDca != a.Dca)
                 {
-                    if (carried.TryGetValue(a.Key, out var m)) { await _wing.SendAsync($"/dca/{a.Dca}/mute", m ? 1 : 0); mute = m ? "bleibt, stumm übernommen" : "bleibt, offen übernommen"; }
+                    if (carried.TryGetValue(a.Key, out var m)) { await WriteVerifiedAsync($"/dca/{a.Dca}/mute", m ? 1 : 0); mute = m ? "bleibt, stumm übernommen" : "bleibt, offen übernommen"; }
                     else mute = "bleibt, Zustand unverändert";
                 }
                 else mute = "bleibt, Zustand unverändert";
@@ -196,9 +242,9 @@ public class SceneEngine
             var usedDcas = plan.Active.Select(a => a.Dca).ToHashSet();
             foreach (var ch in plan.AbsentChannels) await SetTag(ch, absentDca);
             for (int d = 1; d < absentDca; d++)
-                if (!usedDcas.Contains(d)) await _wing.SendAsync($"/dca/{d}/name", "");
-            await _wing.SendAsync($"/dca/{absentDca}/name", "ABWESEND");
-            await _wing.SendAsync($"/dca/{absentDca}/mute", 1);
+                if (!usedDcas.Contains(d)) await WriteVerifiedAsync($"/dca/{d}/name", "");
+            await WriteVerifiedAsync($"/dca/{absentDca}/name", "ABWESEND");
+            await WriteVerifiedAsync($"/dca/{absentDca}/mute", 1);
 
             await UpdateAutomixAsync(set.AutomixGroup, plan);
 
@@ -207,8 +253,41 @@ public class SceneEngine
             _store.Replace(show);
             AddLog($"  {plan.AbsentChannels.Count} Kanäle auf DCA {absentDca} (abwesend, stumm)");
             await RefreshDcasAsync(); // Schreibzugriffe werden von der Wing nicht als Event zurückgemeldet
+            await CheckConflictsAsync(plan, tagsAfter);
+            if (Warnings.Count == 0) AddLog("  Alles von der Wing bestätigt");
         }
         finally { _busy.Release(); }
+    }
+
+    /// <summary>
+    /// Nach dem Szenenwechsel: Kanäle einer OFFENEN DCA, die trotzdem stumm sind, weil der Kanal selbst
+    /// stumm ist oder eine seiner Mute-Gruppen (#M1..#M8) gerade aktiv ist. DCA und Mute-Gruppe schalten unabhängig.
+    /// </summary>
+    async Task CheckConflictsAsync(ScenePlan plan, Dictionary<int, string> tags)
+    {
+        try
+        {
+            var mgMuted = new Dictionary<int, bool>();
+            foreach (var a in plan.Active)
+            {
+                bool dcaMuted; lock (_dcaName) dcaMuted = _dcaMuted[a.Dca] ?? true;
+                if (dcaMuted) continue; // DCA ist absichtlich stumm
+                foreach (var ch in a.Channels)
+                {
+                    if (ToBool(await _wing.GetAsync($"/ch/{ch}/mute")) == true)
+                        Warn($"Kanal {ch} ({a.Name}) ist selbst stumm geschaltet, obwohl DCA {a.Dca} offen ist");
+                    if (!tags.TryGetValue(ch, out var t)) continue;
+                    foreach (Match m in Regex.Matches(t, @"#M(\d+)"))
+                    {
+                        int g = int.Parse(m.Groups[1].Value);
+                        if (!mgMuted.TryGetValue(g, out var muted))
+                            mgMuted[g] = muted = ToBool(await _wing.GetAsync($"/mgrp/{g}/mute")) == true;
+                        if (muted) Warn($"Kanal {ch} ({a.Name}) ist stumm, weil Mute-Gruppe {g} aktiv ist, obwohl DCA {a.Dca} offen ist");
+                    }
+                }
+            }
+        }
+        catch (TimeoutException) { AddLog("  Hinweis: Konfliktprüfung (Mute-Gruppen) nicht möglich, Wing antwortet nicht"); }
     }
 
     /// <summary>
@@ -243,8 +322,8 @@ public class SceneEngine
                 AddLog($"  Warnung: Kanal {ch} nutzt den Post-Insert für {s.Insert}, nicht in den Automix aufgenommen");
                 continue;
             }
-            if (s.Mode != target) await _wing.SendAsync($"/ch/{ch}/postins/mode", target);
-            if (!s.On || s.Mode != target) await _wing.SendAsync($"/ch/{ch}/postins/on", 1);
+            if (s.Mode != target) await WriteVerifiedAsync($"/ch/{ch}/postins/mode", target);
+            if (!s.On || s.Mode != target) await WriteVerifiedAsync($"/ch/{ch}/postins/on", 1);
             added.Add(ch);
         }
 
@@ -253,7 +332,7 @@ public class SceneEngine
         {
             if (await Read(ch) is not { } s) continue;
             if (!s.Mode.StartsWith("AUTO_")) continue; // Effekt-Insert o.ä.: nicht anfassen
-            if (s.On) await _wing.SendAsync($"/ch/{ch}/postins/on", 0);
+            if (s.On) await WriteVerifiedAsync($"/ch/{ch}/postins/on", 0);
             removed.Add(ch);
         }
 
